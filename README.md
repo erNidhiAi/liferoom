@@ -1,62 +1,180 @@
-# Liferoom — The Digital Planner
+<div align="center">
 
-A dreamy, tactile, animated personal sanctuary for daily rituals, time-blocking, journaling, habits, finances, reading, and vision boarding — built with React, TypeScript, Vite, Tailwind CSS, Framer Motion, and Firebase.
+# 🌸 Liferoom
 
-**Live App:** [https://liferoom.cloud.run](https://liferoom.cloud.run)
+### Your whole life on one calm screen
 
----
+Plans, habits, journal, books, money and dreams, in a planner that feels like a room of your own.
 
-## Features
+[**✨ Open the live app**](https://liferoom.cloud.run) &nbsp;·&nbsp; [Features](#-features) &nbsp;·&nbsp; [Quick start](#-quick-start) &nbsp;·&nbsp; [How it works](#-how-it-works)
 
-- **5 Curated Room Themes & 3 Font Presets** — Switch seamlessly between *Blush*, *Mocha Cream*, *Sage Morning*, *Plum Night*, and *Midnight*, with *Classic*, *Modern*, and *Soft* typography pairings (`Instrument Serif`, `Fraunces`, `Young Serif`, `Figtree`, `Nunito`, and `Caveat`).
-- **4-State Animated Time-of-Day Sanctuary** — Toggle *Sunrise*, *Day*, *Sunset*, and *Night* in the hero banner with drifting clouds, glowing sun/moon, twinkling stars, cottage windows, and floating lanterns.
-- **Natural-Language Quick Capture** — Type everyday notes like `dentist friday 3pm`, `chai ₹45`, `drank 2 glasses of water`, or `read 15 pages`, and watch them file themselves into **Calendar**, **To Do**, **Money**, or **Habits**.
-- **Self-Care Trio & Orchard** — Graduated **Water Glass** with animated waves and bubbles, draggable **Sleep** moon arc, 6-petal **Breathe** lotus timer (4s in / 6s out), **Life Balance** concentric rings, and an interactive **Orchard** blossom tree that grows as you show up.
-- **Calendar & Time Blocking** — *"Things that never make it in"* tappable chips that tuck into open Mon–Sun slots, a directional **Month View**, and a **Sunday Reset** reflection flow.
-- **Habits & "Give it a year." Projection** — Forgiving rest days (1 earned every 7 days), circular progress rings, 7-day heatmap dots, and a 365-day projection slider with a 52×7 contribution grid and milestones.
-- **Journal & Mood Diary** — 5-face ambient mood picker, cream diary spread (*Lined*, *Dotted*, or *Blank* paper), pressed-flower stamps, **Three good things**, and a 10×3 monthly mood dot grid.
-- **Walnut Wooden Bookshelf** — 3D wood shelves with front-facing covers, moving red silk bookmark ribbons, clickable gold-banded spines, flickering candle, sleeping cat, page slider, star ratings, and reading notes.
-- **Money & Serrated Receipt** — Default Indian Rupee (`₹`) tracking with multi-currency switcher (`₹`, `$`, `€`, `£`, `¥`, `A$`, `C$`), quick-tap chips, an animated serrated paper receipt, filling **Savings jars**, and soft category budgets.
-- **Polaroid Vision Board & Notes** — Tilted Polaroid goal cards supporting real compressed **photo uploads** from your device, progress sliders, and a cozy notes pad.
-- **Cloud Sync & Offline First** — Runs immediately in the browser (`localStorage`) even without Firebase keys, with optional **Google Sign-In** and owner-only **Firestore** sync (asks before overwriting differing local data), strict JSON export/import validation, and a *"Start completely blank"* option.
+![React](https://img.shields.io/badge/React_19-20232A?logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-646CFF?logo=vite&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS_4-06B6D4?logo=tailwindcss&logoColor=white)
+![Firebase](https://img.shields.io/badge/Firebase-DD2C00?logo=firebase&logoColor=white)
+![License: MIT](https://img.shields.io/badge/License-MIT-8FBC8F)
 
----
+<img src="docs/screenshots/home.webp" alt="Liferoom home screen with greeting, quick capture, habits and today's list" width="100%">
 
-## Tech Stack
+</div>
 
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Framer Motion, Lucide React, `canvas-confetti`
-- **Backend / Cloud:** Google Cloud Run (zero-dependency Node.js static server in `server.mjs`), Firebase Auth (Google Sign-In), Cloud Firestore (Enterprise), strict owner-only [`firestore.rules`](firestore.rules)
+## 💭 Why Liferoom?
 
----
+Most planners look like work software. Liferoom is built to be a place you *want* to open: soft colours, hand-drawn scenes, gentle motion, and habits that forgive you for a missed day.
 
-## Run Locally
+## ⚡ Type it the way you'd say it
+
+Quick capture reads a short note and files it in the right place.
+
+| You type | Liferoom files it as |
+|---|---|
+| `dentist friday 3pm` | 📅 Calendar event on Friday at 15:00 |
+| `chai ₹45` | 💰 Expense under Coffee & Treats |
+| `drank 2 glasses of water` | 💧 Two glasses on your water tracker |
+| `read 15 pages` | 📖 Reading habit and current book |
+| `renew passport` | ✅ To-do for today |
+
+## 🎀 Features
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/calendar.webp" alt="Weekly time-blocking calendar">
+      <h3>📅 Calendar</h3>
+      Time-block your week, browse the month and close it with a Sunday Reset.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/habits.webp" alt="Habit cards with progress rings">
+      <h3>🌱 Habits</h3>
+      Progress rings, streaks, and a rest day earned every 7 days.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/journal.webp" alt="Journal with mood picker and diary page">
+      <h3>📔 Journal</h3>
+      Five moods, lined or dotted paper, three good things and a month of mood dots.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/library.webp" alt="Wooden bookshelf with books">
+      <h3>📚 Library</h3>
+      A wooden shelf with bookmarks, page progress, ratings and notes.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/money.webp" alt="Money page with receipt and savings jars">
+      <h3>🧾 Money</h3>
+      A paper-style receipt, savings jars and monthly category budgets.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/vision.webp" alt="Vision board of Polaroid cards">
+      <h3>🖼️ Vision board</h3>
+      Polaroid goals with your own photos, progress sliders and notes.
+    </td>
+  </tr>
+</table>
+
+**On the home screen too:** water glass, sleep arc, one-minute breathing timer, life-balance rings and an orchard tree that grows with your XP.
+
+## 🌙 Make it yours
+
+5 themes, 3 font pairings, 4 times of day, 3 motion levels and 7 currencies.
+
+<img src="docs/screenshots/night.webp" alt="Midnight theme with a night sky" width="100%">
+
+## 📱 Works on your phone
+
+<div align="center">
+  <img src="docs/screenshots/mobile.webp" alt="Mobile home screen" width="260">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/screenshots/capture.webp" alt="Quick capture on mobile" width="260">
+</div>
+
+## 🚀 Quick start
+
+Needs Node.js 20.19+ or 22.12+. No accounts or keys required.
 
 ```bash
+git clone https://github.com/erNidhiAi/liferoom.git
+cd liferoom
 npm install
 npm run dev
 ```
 
-It works right away using browser storage (`localStorage`). To enable optional Google Sign-In and Firestore cloud sync, copy `.env.example` to `.env.local` and fill in your Firebase Web App config:
+The app opens with sample data. Choose **Settings → Start completely blank** to make it yours.
 
-```bash
-cp .env.example .env.local
+<details>
+<summary><b>☁️ Optional: Google Sign-In and cloud sync</b></summary>
+
+<br>
+
+1. Create a Firebase project and add a **Web app**.
+2. Enable **Google** under Authentication.
+3. Create a **Firestore** database and publish [`firestore.rules`](firestore.rules).
+4. Copy the example file and fill in your values:
+
+   ```bash
+   cp .env.example .env.local
+   ```
+
+5. For a deployed site, add its domain to **Authorized domains**.
+
+`VITE_*` values are read at **build time**, so set them before running `npm run build`.
+
+</details>
+
+<details>
+<summary><b>🛠️ All scripts</b></summary>
+
+<br>
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start the dev server |
+| `npm run build` | Type-check and build |
+| `npm start` | Serve the build (port 8080) |
+| `npm run preview` | Preview with Vite |
+| `npm run lint` | Lint with Oxlint |
+
+</details>
+
+## 🧩 How it works
+
+```mermaid
+flowchart LR
+    UI[React pages] --> C[PlannerContext]
+    C --> L[(localStorage)]
+    C -. signed in .-> F[(Firestore)]
+    G[Google Sign-In] -.-> C
 ```
 
-To build for production and serve locally:
+- **Local first:** every change is saved in your browser.
+- **Private sync:** Firestore rules let each user read and write only their own data.
+- **Safe data:** imports are validated, and sync asks before replacing differing data.
+- **Your copy:** export and import everything as JSON.
 
-```bash
-npm run build
-npm start
+| Layer | Tools |
+|---|---|
+| Interface | React 19, TypeScript, Tailwind CSS 4, Framer Motion, Lucide |
+| Build | Vite, Oxlint |
+| Cloud | Firebase Auth, Cloud Firestore |
+| Hosting | Google Cloud Run with a small Node server |
+
 ```
+src/
+├── pages/        one file per screen
+├── components/   layout, UI pieces, illustrations
+├── context/      state, actions and sync
+├── utils/        parsing, streaks, validation
+└── data/         sample data
+```
+
+<div align="center">
 
 ---
 
-## Privacy & Security
+Made with 🤍 by [Nidhi](https://github.com/erNidhiAi) · [MIT License](LICENSE)
 
-Firestore security rules ([`firestore.rules`](firestore.rules)) restrict both `/users/{userId}` and `/planners/{userId}` strictly to the authenticated owner (`request.auth.uid == userId`), enforce schema/type/size validation, keep `uid` immutable, and deny all other paths by default. Review the prototype rules before broad multi-user sharing.
-
----
-
-## License
-
-MIT
+</div>
