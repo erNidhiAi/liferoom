@@ -183,18 +183,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Main Sanctuary Stage */}
         <main className="flex-1 px-4 pb-24 pt-4 md:px-7 md:pb-12 md:pt-5">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activePage}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-              className="mx-auto w-full max-w-[1180px]"
-            >
-              {children}
-            </motion.div>
-          </AnimatePresence>
+          <div className="mx-auto w-full max-w-[1180px]">{children}</div>
         </main>
       </div>
 

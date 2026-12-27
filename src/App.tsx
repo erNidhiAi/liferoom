@@ -38,8 +38,7 @@ function PageFallback() {
   );
 }
 
-function ActiveView() {
-  const { activePage } = usePlanner();
+function PageContent({ activePage }: { activePage: ReturnType<typeof usePlanner>['activePage'] }) {
   switch (activePage) {
     case 'dashboard':
       return <Dashboard />;
@@ -60,14 +59,23 @@ function ActiveView() {
   }
 }
 
+function ActiveView() {
+  const { activePage } = usePlanner();
+  return (
+    <Suspense fallback={<PageFallback />}>
+      <div key={activePage} className="animate-page-enter">
+        <PageContent activePage={activePage} />
+      </div>
+    </Suspense>
+  );
+}
+
 export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <PlannerProvider>
         <AppShell>
-          <Suspense fallback={<PageFallback />}>
-            <ActiveView />
-          </Suspense>
+          <ActiveView />
         </AppShell>
       </PlannerProvider>
     </MotionConfig>
