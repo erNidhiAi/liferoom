@@ -33,6 +33,7 @@ A dreamy, tactile, animated personal sanctuary for daily rituals, time-blocking,
 
 ```bash
 npm install
+cp .env.example .env.local   # Add your Firebase Web App config
 npm run dev
 ```
 
