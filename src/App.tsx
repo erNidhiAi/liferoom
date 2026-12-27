@@ -1,14 +1,42 @@
+import { lazy, Suspense } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { PlannerProvider, usePlanner } from './context/PlannerContext';
 import { AppShell } from './components/layout/AppShell';
 import { Dashboard } from './pages/Dashboard';
-import { CalendarPage } from './pages/CalendarPage';
-import { HabitsPage } from './pages/HabitsPage';
-import { JournalPage } from './pages/JournalPage';
-import { BookshelfPage } from './pages/BookshelfPage';
-import { FinancePage } from './pages/FinancePage';
-import { VisionPage } from './pages/VisionPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+const CalendarPage = lazy(() =>
+  import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage }))
+);
+const HabitsPage = lazy(() =>
+  import('./pages/HabitsPage').then((m) => ({ default: m.HabitsPage }))
+);
+const JournalPage = lazy(() =>
+  import('./pages/JournalPage').then((m) => ({ default: m.JournalPage }))
+);
+const BookshelfPage = lazy(() =>
+  import('./pages/BookshelfPage').then((m) => ({ default: m.BookshelfPage }))
+);
+const FinancePage = lazy(() =>
+  import('./pages/FinancePage').then((m) => ({ default: m.FinancePage }))
+);
+const VisionPage = lazy(() =>
+  import('./pages/VisionPage').then((m) => ({ default: m.VisionPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+
+function PageFallback() {
+  return (
+    <div
+      className="flex min-h-[45vh] items-center justify-center rounded-[28px] border border-[var(--line)] bg-[var(--surface)]/70 p-8"
+      role="status"
+      aria-live="polite"
+    >
+      <p className="font-serif text-[22px] text-[var(--ink-2)]">Opening page…</p>
+    </div>
+  );
+}
 
 function ActiveView() {
   const { activePage } = usePlanner();
@@ -37,7 +65,9 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <PlannerProvider>
         <AppShell>
-          <ActiveView />
+          <Suspense fallback={<PageFallback />}>
+            <ActiveView />
+          </Suspense>
         </AppShell>
       </PlannerProvider>
     </MotionConfig>

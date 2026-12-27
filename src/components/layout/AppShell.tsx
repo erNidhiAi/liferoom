@@ -18,7 +18,7 @@ import { usePlanner } from '../../context/PlannerContext';
 import type { PageId } from '../../types';
 import { getLevelFromXp } from '../../utils/helpers';
 import { AmbientPetals } from '../illustrations/BotanicalArt';
-import { QuickCaptureModal } from '../ui/Primitives';
+import { QuickCaptureModal, SoftModal } from '../ui/Primitives';
 
 const NAV_ITEMS: Array<{ id: PageId; label: string; Icon: typeof Home }> = [
   { id: 'dashboard', label: 'Home', Icon: Home },
@@ -37,9 +37,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     setActivePage,
     setQuickCaptureOpen,
     toasts,
+    firebaseEnabled,
     user,
     syncStatus,
+    pendingSyncConflict,
+    resolveSyncConflict,
     signInWithGoogle,
+    signOutUser,
   } = usePlanner();
   const [expanded, setExpanded] = useState(false);
   const { level } = getLevelFromXp(state.totalXp);
@@ -59,7 +63,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
 
       <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[1440px]">
-        {/* Authentic Softhour Collapsible Left Icon Rail (Desktop) */}
+        {/* Collapsible Left Icon Rail (Desktop) */}
         <aside
           className="sticky top-0 hidden h-screen shrink-0 flex-col justify-between py-5 pl-4 pr-2 md:flex"
           style={{ width: expanded ? 206 : 76, transition: 'width 280ms cubic-bezier(0.22,1,0.36,1)' }}
@@ -126,32 +130,34 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             {/* Bottom Cloud Sync, Settings & Level Badge */}
             <div className="flex flex-col items-center gap-2 pt-2 border-t border-[var(--line)]">
-              <button
-                type="button"
-                onClick={() => (user ? setActivePage('settings') : void signInWithGoogle())}
-                title={user ? `Synced as ${user.displayName || user.email}` : 'Sign in with Google to sync'}
-                className={`relative flex h-10 w-full cursor-pointer items-center rounded-2xl px-2.5 text-[13px] font-medium transition-colors ${
-                  expanded ? 'justify-start gap-2.5' : 'justify-center'
-                } text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]`}
-              >
-                {user?.photoURL ? (
-                  <img
-                    src={user.photoURL}
-                    alt=""
-                    className="h-5 w-5 shrink-0 rounded-full ring-1 ring-[var(--accent)]"
-                  />
-                ) : (
-                  <Cloud className={`h-[18px] w-[18px] shrink-0 ${syncStatus === 'synced' ? 'text-[#5b9e76]' : ''}`} />
-                )}
-                {expanded && (
-                  <span className="truncate">
-                    {user ? (syncStatus === 'syncing' ? 'Syncing…' : 'Synced') : 'Sign in'}
-                  </span>
-                )}
-                {syncStatus === 'synced' && !expanded && (
-                  <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#5b9e76] ring-2 ring-[var(--surface-solid)]" />
-                )}
-              </button>
+              {firebaseEnabled && (
+                <button
+                  type="button"
+                  onClick={() => (user ? setActivePage('settings') : void signInWithGoogle())}
+                  title={user ? `Synced as ${user.displayName || user.email}` : 'Sign in with Google to sync'}
+                  className={`relative flex h-10 w-full cursor-pointer items-center rounded-2xl px-2.5 text-[13px] font-medium transition-colors ${
+                    expanded ? 'justify-start gap-2.5' : 'justify-center'
+                  } text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]`}
+                >
+                  {user?.photoURL ? (
+                    <img
+                      src={user.photoURL}
+                      alt=""
+                      className="h-5 w-5 shrink-0 rounded-full ring-1 ring-[var(--accent)]"
+                    />
+                  ) : (
+                    <Cloud className={`h-[18px] w-[18px] shrink-0 ${syncStatus === 'synced' ? 'text-[#5b9e76]' : ''}`} />
+                  )}
+                  {expanded && (
+                    <span className="truncate">
+                      {user ? (syncStatus === 'syncing' ? 'Syncing…' : 'Synced') : 'Sign in'}
+                    </span>
+                  )}
+                  {syncStatus === 'synced' && !expanded && (
+                    <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#5b9e76] ring-2 ring-[var(--surface-solid)]" />
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActivePage('settings')}
@@ -251,6 +257,89 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Global Quick Capture Modal */}
       <QuickCaptureModal />
+
+      {/* Sync Conflict Protection Modal */}
+      <SoftModal
+        open={pendingSyncConflict !== null}
+        onClose={() => void signOutUser()}
+        title="Which room should we keep?"
+        subtitle="We found saved data both on this device and in your cloud backup. Choose one before anything is replaced."
+        maxWidth="max-w-xl"
+      >
+        {pendingSyncConflict && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {[
+                {
+                  label: 'This device',
+                  summary: pendingSyncConflict.localSummary,
+                },
+                {
+                  label: 'Cloud backup',
+                  summary: pendingSyncConflict.remoteSummary,
+                },
+              ].map(({ label, summary }) => (
+                <div
+                  key={label}
+                  className="rounded-[20px] border border-[var(--line)] bg-[var(--surface-2)] p-4 text-[13px] text-[var(--ink-2)]"
+                >
+                  <p className="font-serif text-[20px] text-[var(--ink)]">{label}</p>
+                  <dl className="mt-2.5 space-y-1">
+                    <div className="flex justify-between">
+                      <dt>Habits</dt>
+                      <dd className="font-semibold text-[var(--ink)]">{summary.habits}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt>Tasks</dt>
+                      <dd className="font-semibold text-[var(--ink)]">{summary.tasks}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt>Journal pages</dt>
+                      <dd className="font-semibold text-[var(--ink)]">{summary.journalPages}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt>Books</dt>
+                      <dd className="font-semibold text-[var(--ink)]">{summary.books}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt>Money entries</dt>
+                      <dd className="font-semibold text-[var(--ink)]">{summary.transactions}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt>Streak</dt>
+                      <dd className="font-semibold text-[var(--ink)]">{summary.streakDays} days</dd>
+                    </div>
+                  </dl>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                className="cursor-pointer rounded-full border border-[var(--line)] bg-transparent px-4 py-2 text-[13px] font-semibold text-[var(--ink-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+              >
+                Sign out instead
+              </button>
+              <button
+                type="button"
+                onClick={() => void resolveSyncConflict('local')}
+                className="cursor-pointer rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-4 py-2 text-[13px] font-semibold text-[var(--ink)] transition hover:bg-[var(--accent-soft)]"
+              >
+                Keep this device’s data
+              </button>
+              <button
+                type="button"
+                onClick={() => void resolveSyncConflict('cloud')}
+                className="cursor-pointer rounded-full bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-[var(--accent-ink)] shadow-sm transition hover:brightness-95"
+              >
+                Use cloud backup
+              </button>
+            </div>
+          </div>
+        )}
+      </SoftModal>
 
       {/* Gentle Floating Toasts */}
       <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2 md:bottom-6">

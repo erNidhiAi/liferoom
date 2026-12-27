@@ -195,7 +195,7 @@ export function GrowingTree({ stage }: { stage: number }) {
 }
 
 /* ==========================================================================
-   5 Charming Line-Art Mood Faces (Softhour style)
+   5 Charming Line-Art Mood Faces (Liferoom style)
    ========================================================================== */
 export function MoodFace({ mood, selected }: { mood: MoodId; selected?: boolean }) {
   const mouth: Record<MoodId, string> = {

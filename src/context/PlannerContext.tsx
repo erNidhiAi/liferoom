@@ -13,7 +13,13 @@ import {
   serverTimestamp,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError } from '../firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  isFirebaseConfigured,
+} from '../firebase';
 import type {
   BookItem,
   CalendarEvent,
@@ -33,8 +39,24 @@ import type {
 } from '../types';
 import { buildSeedState } from '../data/seedData';
 import { createId, toDateKey } from '../utils/helpers';
+import {
+  computeHabitStreak,
+  parseQuickCapture,
+  recordDailyStreakProgress,
+  rolloverDay,
+  summarizeState,
+  validateAndNormalizeState,
+  type StateSummary,
+} from '../utils/plannerLogic';
 
 const STORAGE_KEY = 'liferoom_planner_state_v3';
+
+export interface SyncConflict {
+  remoteState: PlannerState;
+  remoteJson: string;
+  localSummary: StateSummary;
+  remoteSummary: StateSummary;
+}
 
 interface PlannerContextValue {
   state: PlannerState;
@@ -91,68 +113,154 @@ interface PlannerContextValue {
   updateNote: (id: string, patch: Partial<QuickNote>) => void;
   deleteNote: (id: string) => void;
   // Auth & Cloud Sync
+  firebaseEnabled: boolean;
   user: User | null;
   authLoading: boolean;
   syncStatus: 'local' | 'syncing' | 'synced' | 'error';
   authError: string | null;
+  pendingSyncConflict: SyncConflict | null;
+  resolveSyncConflict: (choice: 'cloud' | 'local') => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   // Data
   exportJson: () => string;
-  importJson: (raw: string) => boolean;
+  importJson: (raw: string) => { ok: boolean; error?: string };
   startBlank: () => void;
   resetAllData: () => void;
 }
 
 const PlannerContext = createContext<PlannerContextValue | null>(null);
 
-function loadState(): PlannerState {
+function loadState(today: string): { state: PlannerState; hasSavedLocal: boolean; rolloverNote: string | null } {
+  const seed = buildSeedState();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return buildSeedState();
-    const parsed = JSON.parse(raw) as Partial<PlannerState>;
-    const seed = buildSeedState();
-    return {
-      ...seed,
-      ...parsed,
-      preferences: { ...seed.preferences, ...(parsed.preferences || {}) },
-    };
+    if (!raw) return { state: seed, hasSavedLocal: false, rolloverNote: null };
+    const parsed = JSON.parse(raw);
+    const validated = validateAndNormalizeState(parsed, seed, today);
+    if (!validated.ok) return { state: seed, hasSavedLocal: false, rolloverNote: null };
+    const rolled = rolloverDay(validated.state, today);
+    let rolloverNote: string | null = null;
+    if (rolled.freezesUsed > 0) {
+      rolloverNote = `Used ${rolled.freezesUsed} saved rest ${rolled.freezesUsed === 1 ? 'day' : 'days'} to protect your streak.`;
+    } else if (rolled.streakBroken) {
+      rolloverNote = 'A fresh day to start a new gentle streak.';
+    }
+    return { state: rolled.state, hasSavedLocal: true, rolloverNote };
   } catch {
-    return buildSeedState();
+    return { state: seed, hasSavedLocal: false, rolloverNote: null };
   }
 }
 
 export function PlannerProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<PlannerState>(() => loadState());
+  const [today, setToday] = useState(() => toDateKey());
+  const initialRef = useRef<ReturnType<typeof loadState> | null>(null);
+  if (!initialRef.current) {
+    initialRef.current = loadState(today);
+  }
+
+  const [state, setState] = useState<PlannerState>(() => initialRef.current!.state);
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(isFirebaseConfigured);
   const [syncStatus, setSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>('local');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [pendingSyncConflict, setPendingSyncConflict] = useState<SyncConflict | null>(null);
+
+  const hasSavedLocalRef = useRef(initialRef.current.hasSavedLocal);
+  const initialRolloverNoteRef = useRef(initialRef.current.rolloverNote);
   const lastRemoteJsonRef = useRef<string | null>(null);
   const remoteReadyRef = useRef(false);
+  const isInitialRemoteSnapRef = useRef(true);
   const stateRef = useRef(state);
   stateRef.current = state;
-  const today = toDateKey();
+
+  const notify = useCallback((text: string) => {
+    const id = createId('toast');
+    setToasts((prev) => {
+      if (prev.some((t) => t.text === text)) return prev;
+      return [...prev.slice(-2), { id, text }];
+    });
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  }, []);
+
+  // Show any automatic rest-day toast from initial rollover once after mount
+  useEffect(() => {
+    if (initialRolloverNoteRef.current) {
+      notify(initialRolloverNoteRef.current);
+      initialRolloverNoteRef.current = null;
+    }
+  }, [notify]);
+
+  // Roll over cleanly if the calendar date changes while the tab stays open
+  useEffect(() => {
+    const checkDate = () => {
+      const nowKey = toDateKey();
+      if (nowKey !== today) {
+        setToday(nowKey);
+        setState((prev) => {
+          const res = rolloverDay(prev, nowKey);
+          if (res.freezesUsed > 0) {
+            window.setTimeout(() => notify(`Used ${res.freezesUsed} saved rest ${res.freezesUsed === 1 ? 'day' : 'days'} to protect your streak.`), 0);
+          } else if (res.streakBroken) {
+            window.setTimeout(() => notify('A fresh day to start a new gentle streak.'), 0);
+          }
+          return res.state;
+        });
+      }
+    };
+    const interval = window.setInterval(checkDate, 60_000);
+    window.addEventListener('visibilitychange', checkDate);
+    window.addEventListener('focus', checkDate);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('visibilitychange', checkDate);
+      window.removeEventListener('focus', checkDate);
+    };
+  }, [today, notify]);
 
   // Persist to localStorage immediately for fast offline-first feel
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      hasSavedLocalRef.current = true;
     } catch {
       // Ignore storage quota errors gracefully
     }
   }, [state]);
 
-  // Firebase Auth & scoped Firestore listener
+  const applyHabitStreakUpdate = useCallback((prev: PlannerState, currentToday: string) => {
+    const res = recordDailyStreakProgress(prev, currentToday);
+    if (res.earnedFreeze) {
+      window.setTimeout(() => {
+        notify('7 days in a row — you earned a saved rest day!');
+      }, 0);
+    }
+    return res.state;
+  }, [notify]);
+
+  // Firebase Auth & scoped Firestore listener (skipped cleanly when Firebase env vars are absent)
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth || !db) {
+      setAuthLoading(false);
+      setSyncStatus('local');
+      return;
+    }
+
+    const fbAuth = auth;
+    const fbDb = db;
     let unsubPlanner: Unsubscribe | null = null;
-    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+
+    const unsubAuth = onAuthStateChanged(fbAuth, async (nextUser) => {
       unsubPlanner?.();
       unsubPlanner = null;
       remoteReadyRef.current = false;
+      isInitialRemoteSnapRef.current = true;
+      setPendingSyncConflict(null);
       setUser(nextUser);
       setAuthLoading(false);
 
@@ -169,7 +277,7 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
       const userPath = `users/${nextUser.uid}`;
       try {
         await setDoc(
-          doc(db, 'users', nextUser.uid),
+          doc(fbDb, 'users', nextUser.uid),
           {
             uid: nextUser.uid,
             displayName: (nextUser.displayName || stateRef.current.preferences.name || 'Friend').slice(0, 100),
@@ -185,34 +293,69 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
 
       const plannerPath = `planners/${nextUser.uid}`;
       unsubPlanner = onSnapshot(
-        doc(db, 'planners', nextUser.uid),
+        doc(fbDb, 'planners', nextUser.uid),
         (snap) => {
+          const isFirstSnap = isInitialRemoteSnapRef.current;
+          isInitialRemoteSnapRef.current = false;
+
           if (snap.exists()) {
             const data = snap.data();
             if (typeof data.stateJson === 'string') {
-              if (data.stateJson !== lastRemoteJsonRef.current) {
-                try {
-                  const parsed = JSON.parse(data.stateJson) as Partial<PlannerState>;
-                  const seed = buildSeedState();
-                  lastRemoteJsonRef.current = data.stateJson;
-                  setState({
-                    ...seed,
-                    ...parsed,
-                    preferences: { ...seed.preferences, ...(parsed.preferences || {}) },
+              const localJson = JSON.stringify(stateRef.current);
+              if (data.stateJson === lastRemoteJsonRef.current || data.stateJson === localJson) {
+                lastRemoteJsonRef.current = data.stateJson;
+                remoteReadyRef.current = true;
+                setSyncStatus('synced');
+                return;
+              }
+
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(data.stateJson);
+              } catch {
+                remoteReadyRef.current = true;
+                setSyncStatus('error');
+                return;
+              }
+
+              const seed = buildSeedState();
+              const validated = validateAndNormalizeState(parsed, seed, toDateKey());
+              if (!validated.ok) {
+                remoteReadyRef.current = true;
+                setSyncStatus('error');
+                return;
+              }
+              const rolledRemote = rolloverDay(validated.state, toDateKey()).state;
+
+              // On initial sign-in, if this device already has saved edits differing from cloud,
+              // ask before overwriting local data.
+              if (isFirstSnap && hasSavedLocalRef.current && localJson !== data.stateJson) {
+                const seedJson = JSON.stringify(seed);
+                const isUntouchedSeed = localJson === seedJson;
+                if (!isUntouchedSeed) {
+                  setPendingSyncConflict({
+                    remoteState: rolledRemote,
+                    remoteJson: data.stateJson,
+                    localSummary: summarizeState(stateRef.current),
+                    remoteSummary: summarizeState(rolledRemote),
                   });
-                } catch {
-                  // Ignore malformed remote JSON
+                  remoteReadyRef.current = false;
+                  setSyncStatus('local');
+                  return;
                 }
               }
+
+              lastRemoteJsonRef.current = data.stateJson;
+              setState(rolledRemote);
             }
             remoteReadyRef.current = true;
             setSyncStatus('synced');
           } else {
-            // First sign-in: back up current local sanctuary state to Firestore
+            // First sign-in ever for this account: back up current local state to Firestore
             const serialized = JSON.stringify(stateRef.current);
             if (serialized.length <= 890000) {
               lastRemoteJsonRef.current = serialized;
-              setDoc(doc(db, 'planners', nextUser.uid), {
+              setDoc(doc(fbDb, 'planners', nextUser.uid), {
                 uid: nextUser.uid,
                 stateJson: serialized,
                 schemaVersion: 1,
@@ -245,9 +388,50 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const resolveSyncConflict = useCallback(
+    async (choice: 'cloud' | 'local') => {
+      const conflict = pendingSyncConflict;
+      setPendingSyncConflict(null);
+      if (!conflict || !user || !db) return;
+
+      if (choice === 'cloud') {
+        lastRemoteJsonRef.current = conflict.remoteJson;
+        setState(conflict.remoteState);
+        remoteReadyRef.current = true;
+        setSyncStatus('synced');
+        notify('Loaded your cloud backup.');
+      } else {
+        const serialized = JSON.stringify(stateRef.current);
+        if (serialized.length > 890000) {
+          setSyncStatus('error');
+          notify('Local data is too large to upload to cloud.');
+          return;
+        }
+        setSyncStatus('syncing');
+        lastRemoteJsonRef.current = serialized;
+        try {
+          await setDoc(doc(db, 'planners', user.uid), {
+            uid: user.uid,
+            stateJson: serialized,
+            schemaVersion: 1,
+            updatedAt: serverTimestamp(),
+          });
+          remoteReadyRef.current = true;
+          setSyncStatus('synced');
+          notify('Uploaded this device’s data to cloud.');
+        } catch (err) {
+          setSyncStatus('error');
+          handleFirestoreError(err, 'update', `planners/${user.uid}`);
+        }
+      }
+    },
+    [pendingSyncConflict, user, notify]
+  );
+
   // Debounced cloud sync on state changes when signed in
   useEffect(() => {
-    if (!user || !remoteReadyRef.current) return;
+    if (!isFirebaseConfigured || !db || !user || !remoteReadyRef.current) return;
+    const fbDb = db;
     const serialized = JSON.stringify(state);
     if (serialized === lastRemoteJsonRef.current) return;
     if (serialized.length > 890000) {
@@ -259,7 +443,7 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
     const timer = window.setTimeout(() => {
       const plannerPath = `planners/${user.uid}`;
       lastRemoteJsonRef.current = serialized;
-      setDoc(doc(db, 'planners', user.uid), {
+      setDoc(doc(fbDb, 'planners', user.uid), {
         uid: user.uid,
         stateJson: serialized,
         schemaVersion: 1,
@@ -282,17 +466,6 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
     root.setAttribute('data-font', state.preferences.fontPreset);
     root.setAttribute('data-motion', state.preferences.motionLevel);
   }, [state.preferences.theme, state.preferences.fontPreset, state.preferences.motionLevel]);
-
-  const notify = useCallback((text: string) => {
-    const id = createId('toast');
-    setToasts((prev) => {
-      if (prev.some((t) => t.text === text)) return prev;
-      return [...prev.slice(-2), { id, text }];
-    });
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
-  }, []);
 
   const celebrate = useCallback(
     (intensity: 'tiny' | 'big' = 'tiny') => {
@@ -329,39 +502,27 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
-  // Natural-language Quick Capture parser (gentle Liferoom filing)
+  // Natural-language Quick Capture parser (delegates to pure tested parseQuickCapture)
   const runQuickCapture = useCallback(
     (input: string): CaptureResult | null => {
-      const trimmed = input.trim();
-      if (!trimmed) return null;
+      const parsed = parseQuickCapture(input, today, stateRef.current.preferences.currency);
+      if (!parsed) return null;
+      const raw = input.trim();
 
-      // Money pattern: ₹180, $42, €12, £8, ¥500, Rs. 250
-      const moneyMatch = trimmed.match(/(?:([₹$€£¥])|rs\.?\s*)\s*(\d+(?:\.\d{1,2})?)/i);
-      if (moneyMatch) {
-        const matchedSym = moneyMatch[1] || (trimmed.toLowerCase().includes('rs') ? '₹' : state.preferences.currency);
-        const amount = parseFloat(moneyMatch[2]);
-        const label = trimmed.replace(moneyMatch[0], '').trim() || 'Quick expense';
+      if (parsed.kind === 'money') {
         const tx: Transaction = {
           id: createId('tx'),
-          title: label.charAt(0).toUpperCase() + label.slice(1),
-          amount,
+          title: parsed.title,
+          amount: parsed.amount,
           type: 'expense',
-          category: /coffee|latte|matcha|chai|tea|bun/i.test(label)
-            ? 'Coffee & Treats'
-            : /grocer|market|milk|fruit|sabzi|veg/i.test(label)
-              ? 'Groceries'
-              : /dinner|lunch|ramen|takeaway|food|swiggy|zomato/i.test(label)
-                ? 'Dining'
-                : /metro|train|cab|auto|uber|bus/i.test(label)
-                  ? 'Transit'
-                  : 'Home',
+          category: parsed.category,
           date: today,
           time: new Date().toTimeString().slice(0, 5),
         };
         const result: CaptureResult = {
           tray: 'money',
-          label: `${tx.title} · ${matchedSym}${amount}`,
-          raw: trimmed,
+          label: `${tx.title} · ${parsed.symbol}${parsed.amount}`,
+          raw,
           createdAt: Date.now(),
         };
         setState((prev) => ({
@@ -369,121 +530,127 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
           transactions: [tx, ...prev.transactions],
           recentCaptures: [result, ...prev.recentCaptures].slice(0, 12),
         }));
-        notify(`Filed ${matchedSym}${amount} to Money`);
+        notify(`Filed ${parsed.symbol}${parsed.amount} to Money`);
         celebrate('tiny');
         return result;
       }
 
-      // Water pattern
-      const waterMatch = trimmed.match(/(?:drank|drink|water)\D*(\d+)?/i);
-      if (waterMatch && /water|glass|glasses/i.test(trimmed)) {
-        const glasses = waterMatch[1] ? parseInt(waterMatch[1], 10) : 1;
+      if (parsed.kind === 'water') {
         const result: CaptureResult = {
           tray: 'habits',
-          label: `Water · +${glasses} glass${glasses === 1 ? '' : 'es'}`,
-          raw: trimmed,
+          label: `Water · +${parsed.glasses} glass${parsed.glasses === 1 ? '' : 'es'}`,
+          raw,
           createdAt: Date.now(),
         };
+        const prevWater = stateRef.current.waterIntake[today] ?? 0;
+        const goal = stateRef.current.preferences.waterGoal;
+        const clampedWater = Math.max(0, Math.min(goal + 4, prevWater + parsed.glasses));
+        const actualDelta = clampedWater - prevWater;
         setState((prev) => {
-          const nextWater = (prev.waterIntake[today] ?? 0) + glasses;
-          return {
-            ...prev,
-            waterIntake: { ...prev.waterIntake, [today]: nextWater },
-            habits: prev.habits.map((h) =>
-              h.id === 'h-water' ? { ...h, todayValue: nextWater } : h
-            ),
-            xpToday: prev.xpToday + 5 * glasses,
-            totalXp: prev.totalXp + 5 * glasses,
-            recentCaptures: [result, ...prev.recentCaptures].slice(0, 12),
-          };
+          const currentWater = prev.waterIntake[today] ?? 0;
+          const nextWater = Math.max(0, Math.min(prev.preferences.waterGoal + 4, currentWater + parsed.glasses));
+          const delta = nextWater - currentWater;
+          const nextHabits = prev.habits.map((h) => {
+            if (h.id !== 'h-water') return h;
+            const done = nextWater >= h.targetValue;
+            const completedDates = done
+              ? h.completedDates.includes(today)
+                ? h.completedDates
+                : [...h.completedDates, today]
+              : h.completedDates.filter((d) => d !== today);
+            return {
+              ...h,
+              todayValue: nextWater,
+              completedDates,
+              streak: computeHabitStreak(completedDates, today),
+            };
+          });
+          const updated = applyHabitStreakUpdate(
+            {
+              ...prev,
+              waterIntake: { ...prev.waterIntake, [today]: nextWater },
+              habits: nextHabits,
+              xpToday: prev.xpToday + 5 * delta,
+              totalXp: prev.totalXp + 5 * delta,
+              recentCaptures: [result, ...prev.recentCaptures].slice(0, 12),
+            },
+            today
+          );
+          return updated;
         });
-        notify(`Poured +${glasses} glass into Water`);
+        notify(
+          actualDelta > 0
+            ? `Poured +${actualDelta} glass${actualDelta === 1 ? '' : 'es'} into Water`
+            : 'Water glass is already full for today'
+        );
         celebrate('tiny');
         return result;
       }
 
-      // Reading / pages habit pattern
-      const readMatch = trimmed.match(/read\D*(\d+)\s*pages?/i);
-      if (readMatch) {
-        const pages = parseInt(readMatch[1], 10);
+      if (parsed.kind === 'read') {
         const result: CaptureResult = {
           tray: 'habits',
-          label: `Read · +${pages} pages`,
-          raw: trimmed,
+          label: `Read · +${parsed.pages} pages`,
+          raw,
           createdAt: Date.now(),
         };
         setState((prev) => {
           const firstReading = prev.books.find((b) => b.status === 'reading');
-          return {
-            ...prev,
-            habits: prev.habits.map((h) =>
-              h.id === 'h-read' ? { ...h, todayValue: h.todayValue + pages } : h
-            ),
-            books: firstReading
-              ? prev.books.map((b) =>
-                  b.id === firstReading.id
-                    ? { ...b, currentPage: Math.min(b.totalPages, b.currentPage + pages) }
-                    : b
-                )
-              : prev.books,
-            xpToday: prev.xpToday + 10,
-            totalXp: prev.totalXp + 10,
-            recentCaptures: [result, ...prev.recentCaptures].slice(0, 12),
-          };
+          const nextHabits = prev.habits.map((h) => {
+            if (h.id !== 'h-read') return h;
+            const nextVal = h.todayValue + parsed.pages;
+            const done = nextVal >= h.targetValue;
+            const completedDates = done
+              ? h.completedDates.includes(today)
+                ? h.completedDates
+                : [...h.completedDates, today]
+              : h.completedDates;
+            return {
+              ...h,
+              todayValue: nextVal,
+              completedDates,
+              streak: computeHabitStreak(completedDates, today),
+            };
+          });
+          return applyHabitStreakUpdate(
+            {
+              ...prev,
+              habits: nextHabits,
+              books: firstReading
+                ? prev.books.map((b) =>
+                    b.id === firstReading.id
+                      ? {
+                          ...b,
+                          currentPage: Math.min(b.totalPages, b.currentPage + parsed.pages),
+                          status: b.currentPage + parsed.pages >= b.totalPages ? 'completed' : b.status,
+                        }
+                      : b
+                  )
+                : prev.books,
+              xpToday: prev.xpToday + 10,
+              totalXp: prev.totalXp + 10,
+              recentCaptures: [result, ...prev.recentCaptures].slice(0, 12),
+            },
+            today
+          );
         });
-        notify(`Logged +${pages} pages to Habits & Library`);
+        notify(`Logged +${parsed.pages} pages to Habits & Library`);
         celebrate('tiny');
         return result;
       }
 
-      // Calendar pattern: mentions day/time
-      const timeMatch = trimmed.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
-      const dayMatch = trimmed.match(
-        /\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i
-      );
-      if (timeMatch || dayMatch) {
-        let hour = 10;
-        let minute = '00';
-        if (timeMatch) {
-          hour = parseInt(timeMatch[1], 10);
-          minute = timeMatch[2] || '00';
-          const mer = timeMatch[3].toLowerCase();
-          if (mer === 'pm' && hour < 12) hour += 12;
-          if (mer === 'am' && hour === 12) hour = 0;
-        }
-        const formattedTime = `${String(hour).padStart(2, '0')}:${minute}`;
-        let targetDate = today;
-        if (dayMatch) {
-          const word = dayMatch[1].toLowerCase();
-          if (word === 'tomorrow') {
-            const dt = new Date();
-            dt.setDate(dt.getDate() + 1);
-            targetDate = toDateKey(dt);
-          } else if (word !== 'today') {
-            const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-            const targetIdx = weekdays.indexOf(word);
-            const dt = new Date();
-            let diff = targetIdx - dt.getDay();
-            if (diff <= 0) diff += 7;
-            dt.setDate(dt.getDate() + diff);
-            targetDate = toDateKey(dt);
-          }
-        }
-        const title = trimmed
-          .replace(timeMatch?.[0] || '', '')
-          .replace(dayMatch?.[0] || '', '')
-          .trim();
+      if (parsed.kind === 'calendar') {
         const ev: CalendarEvent = {
           id: createId('ev'),
-          title: title ? title.charAt(0).toUpperCase() + title.slice(1) : trimmed,
-          date: targetDate,
-          time: formattedTime,
-          category: /dentist|doctor|gym|walk|yoga/i.test(trimmed) ? 'wellness' : 'personal',
+          title: parsed.title,
+          date: parsed.date,
+          time: parsed.time,
+          category: parsed.category,
         };
         const result: CaptureResult = {
           tray: 'calendar',
-          label: `${ev.title} · ${dayMatch ? dayMatch[1] : 'Today'} ${timeMatch ? timeMatch[0] : formattedTime}`,
-          raw: trimmed,
+          label: `${ev.title} · ${parsed.dayLabel} ${parsed.displayTime}`,
+          raw,
           createdAt: Date.now(),
         };
         setState((prev) => ({
@@ -496,46 +663,54 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
         return result;
       }
 
-      // Default: Habit check if matches gym/run/meditate, else To-Do
-      if (/^(gym|run|walk|yoga|stretch|meditate|journal)$/i.test(trimmed)) {
+      if (parsed.kind === 'habit') {
+        const kw = parsed.keyword.toLowerCase();
         const result: CaptureResult = {
           tray: 'habits',
-          label: `${trimmed.charAt(0).toUpperCase() + trimmed.slice(1)} · Logged`,
-          raw: trimmed,
+          label: `${kw.charAt(0).toUpperCase() + kw.slice(1)} · Logged`,
+          raw,
           createdAt: Date.now(),
         };
-        setState((prev) => ({
-          ...prev,
-          habits: prev.habits.map((h) =>
-            h.name.toLowerCase().includes(trimmed.toLowerCase().slice(0, 3))
-              ? {
-                  ...h,
-                  todayValue: h.targetValue,
-                  completedDates: h.completedDates.includes(today)
-                    ? h.completedDates
-                    : [...h.completedDates, today],
-                }
-              : h
-          ),
-          xpToday: prev.xpToday + 15,
-          totalXp: prev.totalXp + 15,
-          recentCaptures: [result, ...prev.recentCaptures].slice(0, 12),
-        }));
-        notify(`Marked "${trimmed}" in Habits`);
+        setState((prev) => {
+          let newlyCompleted = false;
+          const nextHabits = prev.habits.map((h) => {
+            if (!h.name.toLowerCase().includes(kw.slice(0, 3))) return h;
+            if (h.completedDates.includes(today)) return h;
+            newlyCompleted = true;
+            const completedDates = [...h.completedDates, today];
+            return {
+              ...h,
+              todayValue: h.targetValue,
+              completedDates,
+              streak: computeHabitStreak(completedDates, today),
+            };
+          });
+          return applyHabitStreakUpdate(
+            {
+              ...prev,
+              habits: nextHabits,
+              xpToday: newlyCompleted ? prev.xpToday + 15 : prev.xpToday,
+              totalXp: newlyCompleted ? prev.totalXp + 15 : prev.totalXp,
+              recentCaptures: [result, ...prev.recentCaptures].slice(0, 12),
+            },
+            today
+          );
+        });
+        notify(`Marked "${parsed.keyword}" in Habits`);
         celebrate('tiny');
         return result;
       }
 
       const task: PriorityTask = {
         id: createId('task'),
-        title: trimmed.charAt(0).toUpperCase() + trimmed.slice(1),
+        title: parsed.title,
         completed: false,
         category: 'life',
       };
       const result: CaptureResult = {
         tray: 'todo',
         label: task.title,
-        raw: trimmed,
+        raw,
         createdAt: Date.now(),
       };
       setState((prev) => ({
@@ -546,7 +721,7 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
       notify(`Added "${task.title}" to Today`);
       return result;
     },
-    [today, notify, celebrate, state.preferences.currency]
+    [today, notify, celebrate, applyHabitStreakUpdate]
   );
 
   const addPriority = useCallback(
@@ -564,27 +739,26 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
 
   const togglePriority = useCallback(
     (id: string) => {
-      setState((prev) => {
-        const nextPriorities = prev.priorities.map((p) =>
-          p.id === id ? { ...p, completed: !p.completed } : p
-        );
-        const toggled = nextPriorities.find((p) => p.id === id);
-        if (toggled?.completed) {
-          const allDone = nextPriorities.length > 0 && nextPriorities.every((p) => p.completed);
-          if (allDone) {
-            celebrate('big');
-            notify('Every little priority done for today!');
-          } else {
-            celebrate('tiny');
-          }
+      const target = stateRef.current.priorities.find((p) => p.id === id);
+      if (!target) return;
+      const markingDone = !target.completed;
+      setState((prev) => ({
+        ...prev,
+        priorities: prev.priorities.map((p) =>
+          p.id === id ? { ...p, completed: markingDone } : p
+        ),
+        xpToday: markingDone ? prev.xpToday + 10 : Math.max(0, prev.xpToday - 10),
+        totalXp: markingDone ? prev.totalXp + 10 : Math.max(0, prev.totalXp - 10),
+      }));
+      if (markingDone) {
+        const allWillBeDone = stateRef.current.priorities.every((p) => (p.id === id ? true : p.completed));
+        if (allWillBeDone) {
+          celebrate('big');
+          notify('Every little priority done for today!');
+        } else {
+          celebrate('tiny');
         }
-        return {
-          ...prev,
-          priorities: nextPriorities,
-          xpToday: toggled?.completed ? prev.xpToday + 10 : Math.max(0, prev.xpToday - 10),
-          totalXp: toggled?.completed ? prev.totalXp + 10 : Math.max(0, prev.totalXp - 10),
-        };
-      });
+      }
     },
     [celebrate, notify]
   );
@@ -598,71 +772,91 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
 
   const pourWater = useCallback(
     (delta = 1) => {
+      const current = stateRef.current.waterIntake[today] ?? 0;
+      const goal = stateRef.current.preferences.waterGoal;
+      const next = Math.max(0, Math.min(goal + 4, current + delta));
+      const actualDelta = next - current;
+      if (actualDelta === 0) return;
+
       setState((prev) => {
-        const current = prev.waterIntake[today] ?? 0;
-        const next = Math.max(0, Math.min(prev.preferences.waterGoal + 4, current + delta));
-        if (delta > 0 && current < prev.preferences.waterGoal && next >= prev.preferences.waterGoal) {
-          celebrate('big');
-          notify('Hydration goal filled for today!');
-        }
-        return {
-          ...prev,
-          waterIntake: { ...prev.waterIntake, [today]: next },
-          habits: prev.habits.map((h) => {
-            if (h.id !== 'h-water') return h;
-            const done = next >= h.targetValue;
-            return {
-              ...h,
-              todayValue: next,
-              completedDates: done
-                ? h.completedDates.includes(today)
-                  ? h.completedDates
-                  : [...h.completedDates, today]
-                : h.completedDates.filter((d) => d !== today),
-            };
-          }),
-          xpToday: delta > 0 ? prev.xpToday + 5 : prev.xpToday,
-          totalXp: delta > 0 ? prev.totalXp + 5 : prev.totalXp,
-        };
+        const nextHabits = prev.habits.map((h) => {
+          if (h.id !== 'h-water') return h;
+          const done = next >= h.targetValue;
+          const completedDates = done
+            ? h.completedDates.includes(today)
+              ? h.completedDates
+              : [...h.completedDates, today]
+            : h.completedDates.filter((d) => d !== today);
+          return {
+            ...h,
+            todayValue: next,
+            completedDates,
+            streak: computeHabitStreak(completedDates, today),
+          };
+        });
+        return applyHabitStreakUpdate(
+          {
+            ...prev,
+            waterIntake: { ...prev.waterIntake, [today]: next },
+            habits: nextHabits,
+            xpToday: Math.max(0, prev.xpToday + 5 * actualDelta),
+            totalXp: Math.max(0, prev.totalXp + 5 * actualDelta),
+          },
+          today
+        );
       });
+
+      if (actualDelta > 0 && current < goal && next >= goal) {
+        celebrate('big');
+        notify('Hydration goal filled for today!');
+      }
     },
-    [today, celebrate, notify]
+    [today, celebrate, notify, applyHabitStreakUpdate]
   );
 
   const setSleepHours = useCallback(
     (hours: number, date = today) => {
       const clamped = Math.max(3, Math.min(11, Math.round(hours * 4) / 4));
-      setState((prev) => ({
-        ...prev,
-        sleepLog: { ...prev.sleepLog, [date]: clamped },
-        habits: prev.habits.map((h) => {
+      setState((prev) => {
+        const nextHabits = prev.habits.map((h) => {
           if (h.id !== 'h-sleep') return h;
           const done = clamped >= 7.5;
+          const completedDates =
+            date === today
+              ? done
+                ? h.completedDates.includes(today)
+                  ? h.completedDates
+                  : [...h.completedDates, today]
+                : h.completedDates.filter((d) => d !== today)
+              : h.completedDates;
           return {
             ...h,
-            todayValue: clamped,
-            completedDates:
-              date === today
-                ? done
-                  ? h.completedDates.includes(today)
-                    ? h.completedDates
-                    : [...h.completedDates, today]
-                  : h.completedDates.filter((d) => d !== today)
-                : h.completedDates,
+            todayValue: date === today ? clamped : h.todayValue,
+            completedDates,
+            streak: computeHabitStreak(completedDates, today),
           };
-        }),
-      }));
+        });
+        return applyHabitStreakUpdate(
+          {
+            ...prev,
+            sleepLog: { ...prev.sleepLog, [date]: clamped },
+            habits: nextHabits,
+          },
+          today
+        );
+      });
     },
-    [today]
+    [today, applyHabitStreakUpdate]
   );
 
   const setMood = useCallback(
     (mood: MoodId, date = today) => {
+      const alreadyLogged = Boolean(stateRef.current.moodLog[date]);
       setState((prev) => ({
         ...prev,
         moodLog: { ...prev.moodLog, [date]: mood },
       }));
-      awardXp(5);
+      if (!alreadyLogged) awardXp(5);
       notify(`Mood saved as ${mood}`);
     },
     [today, awardXp, notify]
@@ -670,93 +864,134 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
 
   const logMeditation = useCallback(
     (minutes: number) => {
-      setState((prev) => ({
-        ...prev,
-        meditationMinutes: prev.meditationMinutes + minutes,
-        habits: prev.habits.map((h) => {
+      setState((prev) => {
+        const nextHabits = prev.habits.map((h) => {
           if (h.id !== 'h-meditate') return h;
-          const next = h.todayValue + minutes;
+          const nextVal = h.todayValue + minutes;
+          const completedDates =
+            nextVal >= h.targetValue && !h.completedDates.includes(today)
+              ? [...h.completedDates, today]
+              : h.completedDates;
           return {
             ...h,
-            todayValue: next,
-            completedDates:
-              next >= h.targetValue && !h.completedDates.includes(today)
-                ? [...h.completedDates, today]
-                : h.completedDates,
+            todayValue: nextVal,
+            completedDates,
+            streak: computeHabitStreak(completedDates, today),
           };
-        }),
-        xpToday: prev.xpToday + 15,
-        totalXp: prev.totalXp + 15,
-      }));
+        });
+        return applyHabitStreakUpdate(
+          {
+            ...prev,
+            meditationMinutes: prev.meditationMinutes + minutes,
+            habits: nextHabits,
+            xpToday: prev.xpToday + 15,
+            totalXp: prev.totalXp + 15,
+          },
+          today
+        );
+      });
       celebrate('tiny');
       notify(`+${minutes} min quiet breathing logged`);
     },
-    [today, celebrate, notify]
+    [today, celebrate, notify, applyHabitStreakUpdate]
   );
 
   const toggleHabitToday = useCallback(
     (id: string) => {
+      const target = stateRef.current.habits.find((h) => h.id === id);
+      if (!target) return;
+      const wasDone = target.completedDates.includes(today);
+      const nowDone = !wasDone;
+
       setState((prev) => {
         const nextHabits = prev.habits.map((h) => {
           if (h.id !== id) return h;
-          const isDone = h.completedDates.includes(today);
-          if (isDone) {
-            return {
-              ...h,
-              todayValue: 0,
-              streak: Math.max(0, h.streak - 1),
-              completedDates: h.completedDates.filter((d) => d !== today),
-            };
-          }
-          celebrate('tiny');
+          const completedDates = nowDone
+            ? h.completedDates.includes(today)
+              ? h.completedDates
+              : [...h.completedDates, today]
+            : h.completedDates.filter((d) => d !== today);
           return {
             ...h,
-            todayValue: h.targetValue,
-            streak: h.streak + 1,
-            completedDates: [...h.completedDates, today],
+            todayValue: nowDone ? h.targetValue : 0,
+            completedDates,
+            streak: computeHabitStreak(completedDates, today),
           };
         });
-        const allDone = nextHabits.every((h) => h.completedDates.includes(today));
-        if (allDone) {
+        const xpDelta = nowDone ? 15 : -15;
+        return applyHabitStreakUpdate(
+          {
+            ...prev,
+            habits: nextHabits,
+            waterIntake:
+              target.id === 'h-water'
+                ? { ...prev.waterIntake, [today]: nowDone ? target.targetValue : 0 }
+                : prev.waterIntake,
+            xpToday: Math.max(0, prev.xpToday + xpDelta),
+            totalXp: Math.max(0, prev.totalXp + xpDelta),
+          },
+          today
+        );
+      });
+
+      if (nowDone) {
+        const allWillBeDone = stateRef.current.habits.every((h) =>
+          h.id === id ? true : h.completedDates.includes(today)
+        );
+        if (allWillBeDone) {
           celebrate('big');
           notify('All daily rituals are in bloom!');
+        } else {
+          celebrate('tiny');
         }
-        return {
-          ...prev,
-          habits: nextHabits,
-          xpToday: prev.xpToday + 15,
-          totalXp: prev.totalXp + 15,
-        };
-      });
+      }
     },
-    [today, celebrate, notify]
+    [today, celebrate, notify, applyHabitStreakUpdate]
   );
 
   const incrementHabit = useCallback(
     (id: string, delta: number) => {
-      setState((prev) => ({
-        ...prev,
-        habits: prev.habits.map((h) => {
+      const target = stateRef.current.habits.find((h) => h.id === id);
+      if (!target) return;
+      const wasDone = target.completedDates.includes(today);
+      const nextVal = Math.max(0, target.todayValue + delta);
+      const nowDone = nextVal >= target.targetValue;
+      const xpDelta = nowDone && !wasDone ? 15 : !nowDone && wasDone ? -15 : 0;
+
+      setState((prev) => {
+        const nextHabits = prev.habits.map((h) => {
           if (h.id !== id) return h;
-          const nextVal = Math.max(0, h.todayValue + delta);
-          const done = nextVal >= h.targetValue;
-          if (done && !h.completedDates.includes(today)) {
-            celebrate('tiny');
-            notify(`${h.name} is in bloom!`);
-          }
+          const completedDates = nowDone
+            ? h.completedDates.includes(today)
+              ? h.completedDates
+              : [...h.completedDates, today]
+            : h.completedDates.filter((d) => d !== today);
           return {
             ...h,
             todayValue: nextVal,
-            completedDates: done
-              ? h.completedDates.includes(today)
-                ? h.completedDates
-                : [...h.completedDates, today]
-              : h.completedDates.filter((d) => d !== today),
+            completedDates,
+            streak: computeHabitStreak(completedDates, today),
           };
-        }),
-      }));
+        });
+        return applyHabitStreakUpdate(
+          {
+            ...prev,
+            habits: nextHabits,
+            waterIntake:
+              id === 'h-water' ? { ...prev.waterIntake, [today]: nextVal } : prev.waterIntake,
+            xpToday: Math.max(0, prev.xpToday + xpDelta),
+            totalXp: Math.max(0, prev.totalXp + xpDelta),
+          },
+          today
+        );
+      });
+
+      if (nowDone && !wasDone) {
+        celebrate('tiny');
+        notify(`${target.name} is in bloom!`);
+      }
     },
-    [today, celebrate, notify]
+    [today, celebrate, notify, applyHabitStreakUpdate]
   );
 
   const addHabit = useCallback(
@@ -778,11 +1013,12 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const useStreakFreeze = useCallback(() => {
+    if (stateRef.current.streakFreezes <= 0) return;
     setState((prev) => {
       if (prev.streakFreezes <= 0) return prev;
-      notify('Used a saved rest day. Streak protected gently.');
       return { ...prev, streakFreezes: prev.streakFreezes - 1 };
     });
+    notify('Used a saved rest day. Streak protected gently.');
   }, [notify]);
 
   const addEvent = useCallback(
@@ -803,48 +1039,44 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
   // Place one of "Things that never make it in" into the first open slot of the week
   const placeChipInWeek = useCallback(
     (chipId: string) => {
-      setState((prev) => {
-        const chip = prev.unscheduledChips.find((c) => c.id === chipId);
-        if (!chip) return prev;
-        if (prev.timeBlocks.some((tb) => tb.chipId === chipId)) {
-          return prev;
-        }
-        // Find an open slot across Mon..Sun
-        let chosenDay = 2;
-        let chosenStart = 17;
-        outer: for (let d = 0; d < 7; d++) {
-          for (let h = 11; h <= 19 - chip.hours + 1; h++) {
-            const clash = prev.timeBlocks.some(
-              (tb) =>
-                tb.dayIndex === d &&
-                !(h + chip.hours <= tb.startHour || h >= tb.startHour + tb.duration)
-            );
-            if (!clash) {
-              chosenDay = d;
-              chosenStart = h;
-              break outer;
-            }
+      const chip = stateRef.current.unscheduledChips.find((c) => c.id === chipId);
+      if (!chip) return;
+      if (stateRef.current.timeBlocks.some((tb) => tb.chipId === chipId)) return;
+
+      let chosenDay = 2;
+      let chosenStart = 17;
+      outer: for (let d = 0; d < 7; d++) {
+        for (let h = 11; h <= 19 - chip.hours + 1; h++) {
+          const clash = stateRef.current.timeBlocks.some(
+            (tb) =>
+              tb.dayIndex === d &&
+              !(h + chip.hours <= tb.startHour || h >= tb.startHour + tb.duration)
+          );
+          if (!clash) {
+            chosenDay = d;
+            chosenStart = h;
+            break outer;
           }
         }
-        celebrate('tiny');
-        notify(`Made space for "${chip.title}"`);
-        return {
-          ...prev,
-          timeBlocks: [
-            ...prev.timeBlocks,
-            {
-              id: createId('tb'),
-              chipId: chip.id,
-              dayIndex: chosenDay,
-              startHour: chosenStart,
-              duration: chip.hours,
-              title: chip.title,
-              color: chip.color,
-              fixed: false,
-            },
-          ],
-        };
-      });
+      }
+      setState((prev) => ({
+        ...prev,
+        timeBlocks: [
+          ...prev.timeBlocks,
+          {
+            id: createId('tb'),
+            chipId: chip.id,
+            dayIndex: chosenDay,
+            startHour: chosenStart,
+            duration: chip.hours,
+            title: chip.title,
+            color: chip.color,
+            fixed: false,
+          },
+        ],
+      }));
+      celebrate('tiny');
+      notify(`Made space for "${chip.title}"`);
     },
     [celebrate, notify]
   );
@@ -919,20 +1151,30 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
 
   const updateBook = useCallback(
     (id: string, patch: Partial<BookItem>) => {
-      setState((prev) => {
-        const nextBooks = prev.books.map((b) => {
+      const target = stateRef.current.books.find((b) => b.id === id);
+      const finishedNow =
+        target &&
+        patch.currentPage !== undefined &&
+        patch.currentPage >= target.totalPages &&
+        target.status !== 'completed';
+
+      setState((prev) => ({
+        ...prev,
+        books: prev.books.map((b) => {
           if (b.id !== id) return b;
           const updated = { ...b, ...patch };
           if (patch.currentPage !== undefined && updated.currentPage >= updated.totalPages && b.status !== 'completed') {
             updated.status = 'completed';
             updated.currentPage = updated.totalPages;
-            celebrate('big');
-            notify(`Finished "${updated.title}"!`);
           }
           return updated;
-        });
-        return { ...prev, books: nextBooks };
-      });
+        }),
+      }));
+
+      if (finishedNow && target) {
+        celebrate('big');
+        notify(`Finished "${target.title}"!`);
+      }
     },
     [celebrate, notify]
   );
@@ -961,20 +1203,19 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
 
   const contributeJar = useCallback(
     (id: string, amount: number) => {
+      const target = stateRef.current.savingsJars.find((j) => j.id === id);
+      if (!target) return;
+      const next = Math.min(target.goal, Math.max(0, target.current + amount));
       setState((prev) => ({
         ...prev,
-        savingsJars: prev.savingsJars.map((j) => {
-          if (j.id !== id) return j;
-          const next = Math.min(j.goal, Math.max(0, j.current + amount));
-          if (next >= j.goal && j.current < j.goal) {
-            celebrate('big');
-            notify(`"${j.name}" jar is completely full!`);
-          } else if (amount > 0) {
-            celebrate('tiny');
-          }
-          return { ...j, current: next };
-        }),
+        savingsJars: prev.savingsJars.map((j) => (j.id === id ? { ...j, current: next } : j)),
       }));
+      if (next >= target.goal && target.current < target.goal) {
+        celebrate('big');
+        notify(`"${target.name}" jar is completely full!`);
+      } else if (amount > 0) {
+        celebrate('tiny');
+      }
     },
     [celebrate, notify]
   );
@@ -1004,28 +1245,38 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
-  const addNote = useCallback((title: string, body: string) => {
-    setState((prev) => ({
-      ...prev,
-      notes: [
-        { id: createId('n'), title: title.trim() || 'Untitled note', body, updatedAt: today },
-        ...prev.notes,
-      ],
-    }));
-  }, [today]);
+  const addNote = useCallback(
+    (title: string, body: string) => {
+      setState((prev) => ({
+        ...prev,
+        notes: [
+          { id: createId('n'), title: title.trim() || 'Untitled note', body, updatedAt: today },
+          ...prev.notes,
+        ],
+      }));
+    },
+    [today]
+  );
 
-  const updateNote = useCallback((id: string, patch: Partial<QuickNote>) => {
-    setState((prev) => ({
-      ...prev,
-      notes: prev.notes.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: today } : n)),
-    }));
-  }, [today]);
+  const updateNote = useCallback(
+    (id: string, patch: Partial<QuickNote>) => {
+      setState((prev) => ({
+        ...prev,
+        notes: prev.notes.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: today } : n)),
+      }));
+    },
+    [today]
+  );
 
   const deleteNote = useCallback((id: string) => {
     setState((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== id) }));
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
+    if (!isFirebaseConfigured || !auth || !googleProvider) {
+      setAuthError('Cloud sync is not configured in this build. Running locally.');
+      return;
+    }
     setAuthError(null);
     if (typeof window !== 'undefined' && window.location.hostname === '127.0.0.1') {
       const standaloneUrl = new URL(window.location.href);
@@ -1035,9 +1286,12 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
     }
     try {
       await signInWithPopup(auth, googleProvider);
-      notify('Signed in — syncing across your devices.');
+      notify('Signed in to Liferoom.');
     } catch (err: unknown) {
-      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '';
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
       if (
         code === 'auth/popup-blocked' ||
         code === 'auth/popup-closed-by-user' ||
@@ -1052,8 +1306,10 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
   }, [notify]);
 
   const signOutUser = useCallback(async () => {
+    if (!auth) return;
     try {
       await signOut(auth);
+      setPendingSyncConflict(null);
       notify('Signed out. Your local copy stays safe here.');
     } catch {
       notify('Could not sign out right now.');
@@ -1063,23 +1319,33 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
   const exportJson = useCallback(() => JSON.stringify(state, null, 2), [state]);
 
   const importJson = useCallback(
-    (raw: string) => {
+    (raw: string): { ok: boolean; error?: string } => {
       try {
-        const parsed = JSON.parse(raw) as PlannerState;
-        if (!parsed || !parsed.preferences) return false;
-        setState(parsed);
+        const parsed = JSON.parse(raw);
+        const validated = validateAndNormalizeState(parsed, buildSeedState(), today);
+        if (!validated.ok) {
+          notify(validated.error);
+          return validated;
+        }
+        const rolled = rolloverDay(validated.state, today).state;
+        setState(rolled);
         notify('Sanctuary backup restored');
-        return true;
+        return { ok: true };
       } catch {
-        return false;
+        const msg = 'That file is not valid JSON.';
+        notify(msg);
+        return { ok: false, error: msg };
       }
     },
-    [notify]
+    [today, notify]
   );
 
   const startBlank = useCallback(() => {
     setState((prev) => ({
       preferences: { ...prev.preferences },
+      lastActiveDate: today,
+      lastStreakDate: undefined,
+      freezeEarnedAtStreak: 0,
       streakDays: 0,
       streakFreezes: 1,
       xpToday: 0,
@@ -1105,7 +1371,7 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
       recentCaptures: [],
     }));
     notify('Started fresh — your blank sanctuary is ready.');
-  }, [notify]);
+  }, [today, notify]);
 
   const resetAllData = useCallback(() => {
     const fresh = buildSeedState();
@@ -1160,10 +1426,13 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
         addNote,
         updateNote,
         deleteNote,
+        firebaseEnabled: isFirebaseConfigured,
         user,
         authLoading,
         syncStatus,
         authError,
+        pendingSyncConflict,
+        resolveSyncConflict,
         signInWithGoogle,
         signOutUser,
         exportJson,

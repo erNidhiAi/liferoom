@@ -127,7 +127,7 @@ export function CalendarPage() {
             exit={{ opacity: 0, y: -8 }}
             className="grid grid-cols-1 gap-5 lg:grid-cols-12"
           >
-            {/* Softhour iconic "Things that never make it in" sidebar */}
+            {/* Iconic "Things that never make it in" sidebar */}
             <aside className="soft-card flex flex-col justify-between p-5 lg:col-span-3">
               <div>
                 <h2 className="font-serif text-[24px] leading-tight text-[var(--ink)]">

@@ -176,6 +176,9 @@ export interface UserPreferences {
 
 export interface PlannerState {
   preferences: UserPreferences;
+  lastActiveDate?: string; // YYYY-MM-DD of last daily rollover
+  lastStreakDate?: string; // YYYY-MM-DD of last day streak incremented
+  freezeEarnedAtStreak?: number; // streakDays milestone when last rest day was earned
   streakDays: number;
   streakFreezes: number;
   xpToday: number;

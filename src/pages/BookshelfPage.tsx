@@ -91,7 +91,7 @@ export function BookshelfPage() {
         </div>
       </header>
 
-      {/* Authentic Softhour Walnut Wooden Bookshelf */}
+      {/* Walnut Wooden Bookshelf */}
       <section className="overflow-hidden rounded-[26px] border border-[#3d2616]/50 wood-shelf-bg p-6 md:p-8">
         {/* Top Shelf: Front-facing currently reading + Cozy candle + Cat + Potted Plant */}
         <div className="relative flex flex-wrap items-end justify-between gap-6 px-2 pb-1">

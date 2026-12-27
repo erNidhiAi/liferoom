@@ -25,6 +25,7 @@ export function SettingsPage() {
     startBlank,
     resetAllData,
     notify,
+    firebaseEnabled,
     user,
     syncStatus,
     authError,
@@ -52,10 +53,10 @@ export function SettingsPage() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      const ok = importJson(String(reader.result || ''));
-      if (!ok) notify('That file could not be read.');
+      importJson(String(reader.result || ''));
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   return (
@@ -82,18 +83,24 @@ export function SettingsPage() {
           </div>
           <div>
             <h2 className="font-serif text-[24px] leading-tight text-[var(--ink)]">
-              {user ? `Signed in as ${user.displayName || user.email}` : 'Cloud sync across your devices'}
+              {!firebaseEnabled
+                ? 'Running privately in this browser'
+                : user
+                  ? `Signed in as ${user.displayName || user.email}`
+                  : 'Cloud sync across your devices'}
             </h2>
             <p className="mt-0.5 text-[13px] text-[var(--ink-2)]">
-              {user
-                ? syncStatus === 'syncing'
-                  ? 'Saving your latest changes gently to the cloud…'
-                  : syncStatus === 'error'
-                    ? 'Could not sync right now — your local copy is safe.'
-                    : 'Everything is privately synced with your Google Account.'
-                : 'Sign in with Google whenever you’d like your planner to follow you from laptop to phone.'}
+              {!firebaseEnabled
+                ? 'No Firebase keys configured — Liferoom works offline using browser storage alone. Add VITE_FIREBASE_* values in .env.local to enable Google Sign-In and sync.'
+                : user
+                  ? syncStatus === 'syncing'
+                    ? 'Saving your latest changes gently to the cloud…'
+                    : syncStatus === 'error'
+                      ? 'Could not sync right now — your local copy is safe.'
+                      : 'Everything is privately synced with your Google Account.'
+                  : 'Sign in with Google whenever you’d like your planner to follow you from laptop to phone.'}
             </p>
-            {authError === 'popup-fallback' && (
+            {firebaseEnabled && authError === 'popup-fallback' && (
               <a
                 href={standaloneUrl}
                 target="_blank"
@@ -103,34 +110,36 @@ export function SettingsPage() {
                 Open in Browser to Sign In <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
-            {authError && authError !== 'popup-fallback' && (
+            {firebaseEnabled && authError && authError !== 'popup-fallback' && (
               <p className="mt-1.5 text-[12.5px] text-[#9c4242]">{authError}</p>
             )}
           </div>
         </div>
 
-        <div className="shrink-0">
-          {user ? (
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface-solid)] px-4 py-2 text-[13.5px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)]"
-            >
-              <LogOut className="h-4 w-4" /> Sign out
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              className="btn-lit inline-flex cursor-pointer items-center gap-1.5 px-5 py-2.5 text-[13.5px]"
-            >
-              <LogIn className="h-4 w-4" /> Sign in with Google
-            </button>
-          )}
-        </div>
+        {firebaseEnabled && (
+          <div className="shrink-0">
+            {user ? (
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface-solid)] px-4 py-2 text-[13.5px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)]"
+              >
+                <LogOut className="h-4 w-4" /> Sign out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                className="btn-lit inline-flex cursor-pointer items-center gap-1.5 px-5 py-2.5 text-[13.5px]"
+              >
+                <LogIn className="h-4 w-4" /> Sign in with Google
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
-      {/* 5 Authentic Softhour Room Themes with 3-segment pie swatches */}
+      {/* 5 Curated Room Themes with 3-segment pie swatches */}
       <section className="soft-card p-6">
         <h2 className="font-serif text-[26px] text-[var(--ink)]">Choose your room</h2>
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">

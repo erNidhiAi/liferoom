@@ -3,11 +3,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Plus, Trash2, Coffee, ShoppingBag, Utensils, Train, Home } from 'lucide-react';
 import { usePlanner } from '../context/PlannerContext';
 import { SoftModal } from '../components/ui/Primitives';
+import { filterTransactionsForMonth } from '../utils/plannerLogic';
 import { finance_jars } from '../assets/illustrations';
 
 export function FinancePage() {
   const { state, today, addTransaction, deleteTransaction, contributeJar } = usePlanner();
   const [addOpen, setAddOpen] = useState(false);
+  const [receiptScope, setReceiptScope] = useState<'month' | 'all'>('month');
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [type, setType] = useState<'expense' | 'income'>('expense');
@@ -38,9 +40,14 @@ export function FinancePage() {
             { label: 'Train home', amount: 22, category: 'Transit' },
             { label: "Sofia’s present", amount: 35, category: 'Home' },
           ];
-  const totalExpenses = state.transactions
+  const monthTransactions = filterTransactionsForMonth(state.transactions, today);
+  const totalExpenses = monthTransactions
     .filter((t) => t.type === 'expense')
     .reduce((acc, t) => acc + t.amount, 0);
+  const receiptExpenses = (receiptScope === 'month' ? monthTransactions : state.transactions).filter(
+    (t) => t.type === 'expense'
+  );
+  const receiptTotal = receiptExpenses.reduce((acc, t) => acc + t.amount, 0);
   const remaining = Math.round(state.preferences.monthlyBudget - totalExpenses);
   const spendPct = Math.min(100, (totalExpenses / Math.max(1, state.preferences.monthlyBudget)) * 100);
 
@@ -144,52 +151,68 @@ export function FinancePage() {
             <div className="border-b border-dashed border-[#c8bfb0] pb-3 text-center">
               <p className="font-serif text-[26px] leading-none text-[#2b2723]">Soft Ledger</p>
               <p className="mt-1 text-[11px] uppercase tracking-[0.16em] text-[#7c7368]">
-                {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+                {receiptScope === 'month'
+                  ? new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+                  : 'All recorded months'}
               </p>
+              <div className="mt-2.5 inline-flex rounded-full bg-[#efe7da] p-0.5 text-[11px] font-semibold">
+                {(['month', 'all'] as const).map((sc) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => setReceiptScope(sc)}
+                    className={`cursor-pointer rounded-full px-2.5 py-0.5 transition ${
+                      receiptScope === sc ? 'bg-white text-[#2b2723] shadow-xs' : 'text-[#7c7368]'
+                    }`}
+                  >
+                    {sc === 'month' ? 'This month' : 'All time'}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="divide-y divide-dashed divide-[#e0d8c9] py-2 max-h-[380px] overflow-y-auto">
               <AnimatePresence initial={false}>
-                {state.transactions
-                  .filter((t) => t.type === 'expense')
-                  .map((tx) => (
-                    <motion.div
-                      key={tx.id}
-                      initial={{ opacity: 0, y: -12 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, height: 0 }}
-                      className="group flex items-center justify-between gap-2 py-2.5 text-[13px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#f0e8da] text-[#6d6052]">
-                          {catIcon(tx.category)}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate font-semibold text-[#2b2723]">{tx.title}</p>
-                          <p className="text-[11px] text-[#83796d]">{tx.category}</p>
-                        </div>
+                {receiptExpenses.map((tx) => (
+                  <motion.div
+                    key={tx.id}
+                    initial={{ opacity: 0, y: -12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="group flex items-center justify-between gap-2 py-2.5 text-[13px]"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#f0e8da] text-[#6d6052]">
+                        {catIcon(tx.category)}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-[#2b2723]">{tx.title}</p>
+                        <p className="text-[11px] text-[#83796d]">
+                          {tx.category} · {tx.date.slice(5)}
+                        </p>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="tabular font-semibold text-[#2b2723]">
-                          {cur}{tx.amount.toFixed(0)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => deleteTransaction(tx.id)}
-                          aria-label={`Remove ${tx.title}`}
-                          className="cursor-pointer text-[#a89e90] opacity-0 transition hover:text-[#c95c5c] group-hover:opacity-100"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </motion.div>
-                  ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="tabular font-semibold text-[#2b2723]">
+                        {cur}{tx.amount.toFixed(0)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => deleteTransaction(tx.id)}
+                        aria-label={`Remove ${tx.title}`}
+                        className="cursor-pointer text-[#a89e90] opacity-0 transition hover:text-[#c95c5c] group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </motion.div>
+                ))}
               </AnimatePresence>
             </div>
 
             <div className="mt-2 border-t border-dashed border-[#c8bfb0] pt-3 flex justify-between text-[14px] font-bold text-[#2b2723]">
-              <span>TOTAL SPENT</span>
-              <span className="tabular">{cur}{totalExpenses.toFixed(0)}</span>
+              <span>{receiptScope === 'month' ? 'THIS MONTH' : 'TOTAL SPENT'}</span>
+              <span className="tabular">{cur}{receiptTotal.toFixed(0)}</span>
             </div>
           </div>
         </section>
@@ -246,10 +269,10 @@ export function FinancePage() {
           </section>
 
           <section className="soft-card p-5 md:p-6">
-            <h2 className="font-serif text-[26px] leading-tight text-[var(--ink)]">Soft budgets</h2>
+            <h2 className="font-serif text-[26px] leading-tight text-[var(--ink)]">Soft budgets (this month)</h2>
             <div className="mt-4 space-y-3.5">
               {state.budgetCategories.map((bc) => {
-                const spent = state.transactions
+                const spent = monthTransactions
                   .filter((t) => t.type === 'expense' && t.category === bc.category)
                   .reduce((acc, t) => acc + t.amount, 0);
                 const pct = Math.min(100, (spent / Math.max(1, bc.limit)) * 100);

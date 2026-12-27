@@ -18,7 +18,7 @@ A dreamy, tactile, animated personal sanctuary for daily rituals, time-blocking,
 - **Walnut Wooden Bookshelf** — 3D wood shelves with front-facing covers, moving red silk bookmark ribbons, clickable gold-banded spines, flickering candle, sleeping cat, page slider, star ratings, and reading notes.
 - **Money & Serrated Receipt** — Default Indian Rupee (`₹`) tracking with multi-currency switcher (`₹`, `$`, `€`, `£`, `¥`, `A$`, `C$`), quick-tap chips, an animated serrated paper receipt, filling **Savings jars**, and soft category budgets.
 - **Polaroid Vision Board & Notes** — Tilted Polaroid goal cards supporting real compressed **photo uploads** from your device, progress sliders, and a cozy notes pad.
-- **Cloud Sync & Offline First** — Works instantly in the browser (`localStorage`), with optional **Google Sign-In** and real-time owner-only **Firestore** cross-device sync, JSON export/import, and a *"Start completely blank"* option.
+- **Cloud Sync & Offline First** — Runs immediately in the browser (`localStorage`) even without Firebase keys, with optional **Google Sign-In** and owner-only **Firestore** sync (asks before overwriting differing local data), strict JSON export/import validation, and a *"Start completely blank"* option.
 
 ---
 
@@ -33,8 +33,13 @@ A dreamy, tactile, animated personal sanctuary for daily rituals, time-blocking,
 
 ```bash
 npm install
-cp .env.example .env.local   # Add your Firebase Web App config
 npm run dev
+```
+
+It works right away using browser storage (`localStorage`). To enable optional Google Sign-In and Firestore cloud sync, copy `.env.example` to `.env.local` and fill in your Firebase Web App config:
+
+```bash
+cp .env.example .env.local
 ```
 
 To build for production and serve locally:
