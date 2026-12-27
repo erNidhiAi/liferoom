@@ -246,14 +246,14 @@ export function parseQuickCapture(
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  // 1. Money pattern: requires explicit currency symbol or word-bounded Rs./INR,
-  //    and supports comma-grouped numbers (e.g. ₹1,200, ₹1,25,000, $42.50, Rs. 250).
+  // 1. Money pattern: requires explicit currency symbol (including A$/C$) or word-bounded Rs./INR,
+  //    and supports comma-grouped numbers (e.g. ₹1,200, ₹1,25,000, A$6, C$12, $42.50, Rs. 250).
   const moneyMatch = trimmed.match(
-    /(?:^|\s)((?:([₹$€£¥])|\b(?:rs\.?|inr))\s*(\d{1,3}(?:,\d{2,3})+|\d+)(?:\.(\d{1,2}))?)(?=\s|$|[.,;!?])/i
+    /(?:^|\s)((?:(A\$|C\$|[₹$€£¥])|\b(?:rs\.?|inr))\s*(\d{1,3}(?:,\d{2,3})+|\d+)(?:\.(\d{1,2}))?)(?=\s|$|[.,;!?])/i
   );
   if (moneyMatch) {
     const rawToken = moneyMatch[1];
-    const matchedSym = moneyMatch[2] || (/rs\.?|inr/i.test(rawToken) ? '₹' : defaultCurrency);
+    const matchedSym = (moneyMatch[2] || (/rs\.?|inr/i.test(rawToken) ? '₹' : defaultCurrency)).toUpperCase();
     const numStr = moneyMatch[3].replace(/,/g, '') + (moneyMatch[4] ? `.${moneyMatch[4]}` : '');
     const amount = parseFloat(numStr);
     if (Number.isFinite(amount) && amount > 0) {

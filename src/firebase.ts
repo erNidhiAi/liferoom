@@ -11,14 +11,13 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || '',
 };
 
-const databaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || '';
+const databaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || '(default)';
 
 export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey &&
     firebaseConfig.authDomain &&
     firebaseConfig.projectId &&
-    firebaseConfig.appId &&
-    databaseId
+    firebaseConfig.appId
 );
 
 let app: FirebaseApp | null = null;

@@ -152,7 +152,22 @@ export function FinancePage() {
               <p className="font-serif text-[26px] leading-none text-[#2b2723]">Soft Ledger</p>
               <p className="mt-1 text-[11px] uppercase tracking-[0.16em] text-[#7c7368]">
                 {receiptScope === 'month'
-                  ? new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+                  ? `${
+                      [
+                        'January',
+                        'February',
+                        'March',
+                        'April',
+                        'May',
+                        'June',
+                        'July',
+                        'August',
+                        'September',
+                        'October',
+                        'November',
+                        'December',
+                      ][Math.max(0, Math.min(11, Number(today.slice(5, 7)) - 1))]
+                    } ${today.slice(0, 4)}`
                   : 'All recorded months'}
               </p>
               <div className="mt-2.5 inline-flex rounded-full bg-[#efe7da] p-0.5 text-[11px] font-semibold">

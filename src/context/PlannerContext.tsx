@@ -154,12 +154,9 @@ function loadState(today: string): { state: PlannerState; hasSavedLocal: boolean
 
 export function PlannerProvider({ children }: { children: ReactNode }) {
   const [today, setToday] = useState(() => toDateKey());
-  const initialRef = useRef<ReturnType<typeof loadState> | null>(null);
-  if (!initialRef.current) {
-    initialRef.current = loadState(today);
-  }
+  const [initialLoad] = useState(() => loadState(toDateKey()));
 
-  const [state, setState] = useState<PlannerState>(() => initialRef.current!.state);
+  const [state, setState] = useState<PlannerState>(initialLoad.state);
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -169,13 +166,16 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [pendingSyncConflict, setPendingSyncConflict] = useState<SyncConflict | null>(null);
 
-  const hasSavedLocalRef = useRef(initialRef.current.hasSavedLocal);
-  const initialRolloverNoteRef = useRef(initialRef.current.rolloverNote);
+  const hasSavedLocalRef = useRef(initialLoad.hasSavedLocal);
+  const initialRolloverNoteRef = useRef(initialLoad.rolloverNote);
   const lastRemoteJsonRef = useRef<string | null>(null);
   const remoteReadyRef = useRef(false);
   const isInitialRemoteSnapRef = useRef(true);
   const stateRef = useRef(state);
-  stateRef.current = state;
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
   const notify = useCallback((text: string) => {
     const id = createId('toast');
@@ -246,8 +246,6 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
   // Firebase Auth & scoped Firestore listener (skipped cleanly when Firebase env vars are absent)
   useEffect(() => {
     if (!isFirebaseConfigured || !auth || !db) {
-      setAuthLoading(false);
-      setSyncStatus('local');
       return;
     }
 
@@ -435,12 +433,12 @@ export function PlannerProvider({ children }: { children: ReactNode }) {
     const serialized = JSON.stringify(state);
     if (serialized === lastRemoteJsonRef.current) return;
     if (serialized.length > 890000) {
-      setSyncStatus('error');
-      return;
+      const errTimer = window.setTimeout(() => setSyncStatus('error'), 0);
+      return () => window.clearTimeout(errTimer);
     }
 
-    setSyncStatus('syncing');
     const timer = window.setTimeout(() => {
+      setSyncStatus('syncing');
       const plannerPath = `planners/${user.uid}`;
       lastRemoteJsonRef.current = serialized;
       setDoc(doc(fbDb, 'planners', user.uid), {
