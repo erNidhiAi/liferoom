@@ -1,0 +1,67 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Minimal authenticated profile for the signed-in planner owner",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional avatar URL",
+          "maxLength": 2048
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server timestamp of last profile sync"
+        }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    },
+    "PlannerWorkspace": {
+      "title": "Planner Workspace",
+      "description": "Private serialized Softhour Planner state synced per user",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "stateJson": {
+          "type": "string",
+          "description": "JSON-serialized PlannerState (tasks, habits, journal, books, money, vision, settings)",
+          "maxLength": 900000
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Schema version integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server timestamp of last cloud save"
+        }
+      },
+      "required": ["uid", "stateJson", "schemaVersion", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Private per-user profile document"
+    },
+    "/planners/{userId}": {
+      "schema": "PlannerWorkspace",
+      "description": "Private per-user synced Softhour Planner state"
+    }
+  }
+}
